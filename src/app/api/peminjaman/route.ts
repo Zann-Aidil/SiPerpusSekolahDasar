@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { KATALOG_BUKU_AWAL, PEMINJAMAN_AWAL } from "@/data/katalogAwal";
+import {
+  apakahKodeRakValid,
+  daftarSemuaPolaRak,
+  hitungHariTerlambat,
+  hitungJatuhTempoRak,
+  terjemahkanKodeRak
+} from "@/lib/polaRakPerpus";
 import type {
   BukuPerpus,
   KelasSD,
@@ -11,23 +18,8 @@ import type {
 const katalogStore: BukuPerpus[] = KATALOG_BUKU_AWAL.map((item) => ({ ...item }));
 const peminjamanStore: PeminjamanSiswa[] = PEMINJAMAN_AWAL.map((item) => ({ ...item }));
 
-const KODE_RAK_SAH: KodeRakPerpus[] = ["FKS-01", "IPA-02", "PKT-04", "AGM-03"];
-
 function kelasValid(nilai: unknown): nilai is KelasSD {
   return typeof nilai === "number" && Number.isInteger(nilai) && nilai >= 1 && nilai <= 6;
-}
-
-function kodeRakValid(nilai: unknown): nilai is KodeRakPerpus {
-  return typeof nilai === "string" && KODE_RAK_SAH.includes(nilai as KodeRakPerpus);
-}
-
-function hitungTanggalTambahHari(tanggalIso: string, jumlahHari: number): string {
-  const dasar = new Date(`${tanggalIso}T00:00:00Z`);
-  if (Number.isNaN(dasar.getTime())) {
-    return tanggalIso;
-  }
-  dasar.setUTCDate(dasar.getUTCDate() + jumlahHari);
-  return dasar.toISOString().slice(0, 10);
 }
 
 function sinkronkanStatusTerlambat(hariIniIso: string): void {
@@ -36,6 +28,28 @@ function sinkronkanStatusTerlambat(hariIniIso: string): void {
       item.status = "Terlambat";
     }
   }
+}
+
+function perkayaBuku(buku: BukuPerpus): BukuPerpus {
+  return {
+    ...buku,
+    infoRak: terjemahkanKodeRak(buku.kodeRak)
+  };
+}
+
+function perkayaPeminjaman(
+  item: PeminjamanSiswa,
+  hariIniIso: string
+): PeminjamanSiswa & { hariTerlambat: number } {
+  const acuan = item.tanggalKembali ?? hariIniIso;
+  return {
+    ...item,
+    infoRak: terjemahkanKodeRak(item.kodeRak),
+    hariTerlambat:
+      item.status === "Dikembalikan"
+        ? 0
+        : hitungHariTerlambat(item.tanggalJatuhTempo, acuan)
+  };
 }
 
 export async function GET(req: NextRequest) {
@@ -47,27 +61,30 @@ export async function GET(req: NextRequest) {
 
   sinkronkanStatusTerlambat(hariIni);
 
-  const hasilPeminjaman = peminjamanStore.filter((item) => {
-    if (statusFilter && statusFilter !== "Semua" && item.status !== statusFilter) {
-      return false;
-    }
-    if (kelasFilter && kelasFilter !== "Semua" && String(item.kelas) !== kelasFilter) {
-      return false;
-    }
-    if (kataKunci) {
-      const cocokNama = item.namaSiswa.toLowerCase().includes(kataKunci);
-      const cocokJudul = item.judulBuku.toLowerCase().includes(kataKunci);
-      const cocokRak = item.kodeRak.toLowerCase().includes(kataKunci);
-      if (!cocokNama && !cocokJudul && !cocokRak) {
+  const hasilPeminjaman = peminjamanStore
+    .filter((item) => {
+      if (statusFilter && statusFilter !== "Semua" && item.status !== statusFilter) {
         return false;
       }
-    }
-    return true;
-  });
+      if (kelasFilter && kelasFilter !== "Semua" && String(item.kelas) !== kelasFilter) {
+        return false;
+      }
+      if (kataKunci) {
+        const cocokNama = item.namaSiswa.toLowerCase().includes(kataKunci);
+        const cocokJudul = item.judulBuku.toLowerCase().includes(kataKunci);
+        const cocokRak = item.kodeRak.toLowerCase().includes(kataKunci);
+        if (!cocokNama && !cocokJudul && !cocokRak) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .map((item) => perkayaPeminjaman(item, hariIni));
 
   return NextResponse.json({
-    katalog: katalogStore,
+    katalog: katalogStore.map(perkayaBuku),
     peminjaman: hasilPeminjaman,
+    daftarRak: daftarSemuaPolaRak(),
     totalSemuaPeminjaman: peminjamanStore.length
   });
 }
@@ -86,7 +103,7 @@ export async function POST(req: NextRequest) {
   if (body.aksi === "tambah_buku") {
     const judul = typeof body.judul === "string" ? body.judul.trim() : "";
     const penulis = typeof body.penulis === "string" ? body.penulis.trim() : "";
-    const kodeRak = body.kodeRak;
+    const kodeRakRaw = typeof body.kodeRak === "string" ? body.kodeRak.trim().toUpperCase() : "";
     const stokTotal = Number(body.stokTotal);
 
     if (judul.length < 3) {
@@ -101,7 +118,7 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    if (!kodeRakValid(kodeRak)) {
+    if (!apakahKodeRakValid(kodeRakRaw)) {
       return NextResponse.json(
         { error: "Kode rak harus salah satu dari FKS-01, IPA-02, PKT-04, atau AGM-03." },
         { status: 400 }
@@ -114,18 +131,19 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const infoRak = terjemahkanKodeRak(kodeRakRaw);
     const bukuBaru: BukuPerpus = {
       id: `BK-${String(katalogStore.length + 1).padStart(3, "0")}-${Date.now().toString().slice(-3)}`,
-      kodeRak,
+      kodeRak: infoRak.kodeRak,
       judul,
       penulis,
-      jenisKoleksi: kodeRak === "PKT-04" ? "Buku Paket" : "Buku Bacaan",
+      jenisKoleksi: infoRak.jenisKoleksi,
       stokTotal,
       stokTersedia: stokTotal
     };
 
     katalogStore.unshift(bukuBaru);
-    return NextResponse.json({ buku: bukuBaru }, { status: 201 });
+    return NextResponse.json({ buku: perkayaBuku(bukuBaru) }, { status: 201 });
   }
 
   const namaSiswa = typeof body.namaSiswa === "string" ? body.namaSiswa.trim() : "";
@@ -165,26 +183,29 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // Default 7 hari sebelum integrasi batas hari per kode rak.
-  const jatuhTempo = hitungTanggalTambahHari(tanggalPinjam, 7);
+  const jatuhTempo = hitungJatuhTempoRak(tanggalPinjam, buku.kodeRak);
   buku.stokTersedia -= 1;
 
+  const hariIni = new Date().toISOString().slice(0, 10);
   const pinjamanBaru: PeminjamanSiswa = {
     id: `PJM-${tanggalPinjam.slice(0, 4)}-${String(peminjamanStore.length + 1).padStart(3, "0")}-${Date.now().toString().slice(-3)}`,
     namaSiswa,
     kelas,
     bukuId: buku.id,
     judulBuku: buku.judul,
-    kodeRak: buku.kodeRak,
+    kodeRak: buku.kodeRak as KodeRakPerpus,
     tanggalPinjam,
     tanggalJatuhTempo: jatuhTempo,
     tanggalKembali: null,
-    status: "Dipinjam",
+    status: jatuhTempo < hariIni ? "Terlambat" : "Dipinjam",
     catatanPetugas: catatanPetugas || "Dicatat oleh petugas perpustakaan"
   };
 
   peminjamanStore.unshift(pinjamanBaru);
-  return NextResponse.json({ peminjaman: pinjamanBaru }, { status: 201 });
+  return NextResponse.json(
+    { peminjaman: perkayaPeminjaman(pinjamanBaru, hariIni) },
+    { status: 201 }
+  );
 }
 
 export async function PATCH(req: NextRequest) {
@@ -230,7 +251,7 @@ export async function PATCH(req: NextRequest) {
     buku.stokTotal = stokBaru;
     buku.stokTersedia = stokBaru - sedangDipinjam;
 
-    return NextResponse.json({ buku });
+    return NextResponse.json({ buku: perkayaBuku(buku) });
   }
 
   const id = typeof body.id === "string" ? body.id.trim() : "";
@@ -269,7 +290,8 @@ export async function PATCH(req: NextRequest) {
     pinjaman.catatanPetugas = catatanPetugas;
   }
 
-  return NextResponse.json({ peminjaman: pinjaman });
+  const hariIni = new Date().toISOString().slice(0, 10);
+  return NextResponse.json({ peminjaman: perkayaPeminjaman(pinjaman, hariIni) });
 }
 
 export async function DELETE(req: NextRequest) {
