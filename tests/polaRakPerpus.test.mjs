@@ -45,3 +45,8 @@ test("daftar semua pola rak memuat tepat 4 kategori rak perpustakaan sd", () => 
   const kode = daftar.map((item) => item.kodeRak);
   assert.deepEqual(kode, ["FKS-01", "IPA-02", "PKT-04", "AGM-03"]);
 });
+
+test("mengembalikan keterlambatan nol hari tepat pada tanggal jatuh tempo", () => {
+  assert.equal(hitungHariTerlambat("2026-12-08", "2026-12-08"), 0);
+  assert.equal(apakahKodeRakValid("fks-01"), true);
+});
